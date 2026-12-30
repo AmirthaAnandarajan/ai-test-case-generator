@@ -1,0 +1,105 @@
+import ast
+import json
+from dataclasses import dataclass, asdict
+from pathlib import Path
+from typing import List, Dict, Any
+
+@dataclass
+class ParamSpec:
+    name: str
+    annotation: str
+    default: str | None
+
+@dataclass
+class FunctionSpec:
+    module: str
+    name: str
+    params: List[Dict[str, Any]]
+    return_annotation: str
+    raises: List[str]
+    branches: int
+    comparisons: List[Dict[str, str]]
+    has_loops: bool
+    has_docstring: bool
+    line_count: int
+
+def _expr_str(node: ast.AST | None) -> str:
+    if node is None:
+        return "Any"
+    try:
+        return ast.unparse(node)
+    except Exception:
+        return "Any"
+
+def analyze_python_file(filepath: str) -> List[Dict[str, Any]]:
+    path = Path(filepath)
+    source = path.read_text(encoding="utf-8")
+    tree = ast.parse(source, filename=str(path))
+    specs: List[FunctionSpec] = []
+
+    for node in tree.body:
+        if isinstance(node, ast.FunctionDef):
+            total_args = len(node.args.args)
+            defaults = list(node.args.defaults)
+            pad = total_args - len(defaults)
+            padded_defaults = [None] * pad + defaults
+
+            params = []
+            for arg, dflt in zip(node.args.args, padded_defaults):
+                params.append(asdict(ParamSpec(
+                    name=arg.arg,
+                    annotation=_expr_str(arg.annotation),
+                    default=_expr_str(dflt) if dflt is not None else None,
+                )))
+
+            raises = set()
+            comparisons = []
+            branches = 1  # base path
+            has_loops = False
+
+            for child in ast.walk(node):
+                if isinstance(child, (ast.If, ast.IfExp, ast.ExceptHandler)):
+                    branches += 1
+                elif isinstance(child, (ast.For, ast.While, ast.AsyncFor)):
+                    branches += 1
+                    has_loops = True
+                elif isinstance(child, ast.BoolOp):
+                    branches += max(0, len(child.values) - 1)
+                elif isinstance(child, ast.Compare):
+                    ops = [type(op).__name__ for op in child.ops]
+                    comparisons.append({
+                        "left": _expr_str(child.left),
+                        "ops": ",".join(ops),
+                        "right": _expr_str(child.comparators[0]) if child.comparators else "",
+                    })
+                elif isinstance(child, ast.Raise) and child.exc is not None:
+                    if isinstance(child.exc, ast.Call):
+                        raises.add(_expr_str(child.exc.func))
+                    elif isinstance(child.exc, ast.Name):
+                        raises.add(child.exc.id)
+                    else:
+                        raises.add(_expr_str(child.exc))
+
+            end_lineno = getattr(node, "end_lineno", node.lineno)
+            specs.append(FunctionSpec(
+                module=path.stem,
+                name=node.name,
+                params=params,
+                return_annotation=_expr_str(node.returns),
+                raises=sorted(raises),
+                branches=branches,
+                comparisons=comparisons,
+                has_loops=has_loops,
+                has_docstring=ast.get_docstring(node) is not None,
+                line_count=max(1, end_lineno - node.lineno + 1),
+            ))
+
+    return [asdict(s) for s in specs]
+
+if __name__ == "__main__":
+    results = analyze_python_file("/kaggle/working/target_finance.py")
+    out = Path("/kaggle/working/reports/ast_specs.json")
+    out.write_text(json.dumps(results, indent=2), encoding="utf-8")
+    print(f"Analyzed {len(results)} functions -> {out}")
+    for r in results:
+        print(r["name"], "params=", len(r["params"]), "branches=", r["branches"], "raises=", r["raises"])

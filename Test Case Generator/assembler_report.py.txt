@@ -1,0 +1,63 @@
+import json
+from pathlib import Path
+from ast_analyzer import analyze_python_file
+from ml_classifier import train_and_save, predict_risk
+from test_generator import generate_pytest_code_for_function
+
+def build_project(source_path: str = "/kaggle/working/target_finance.py"):
+    specs = analyze_python_file(source_path)
+    metrics = train_and_save()
+
+    module_name = Path(source_path).stem
+    imports = ", ".join(s["name"] for s in specs)
+    header = (
+        "import pytest\n"
+        f"from {module_name} import {imports}\n\n"
+    )
+
+    test_blocks = []
+    report_rows = []
+    for s in specs:
+        pred = predict_risk(s)
+        code = generate_pytest_code_for_function(s, pred["risk_tier"])
+        test_blocks.append(code)
+        report_rows.append({
+            "function": s["name"],
+            "risk_tier": pred["risk_tier"],
+            "confidence": pred["confidence"],
+            "branches": s["branches"],
+            "raises": s["raises"],
+            "generated_tests": code.count("def test_"),
+        })
+
+    out_test = Path(f"/kaggle/working/generated_tests/test_{module_name}.py")
+    out_test.write_text(header + "\n\n".join(test_blocks) + "\n", encoding="utf-8")
+
+    report_payload = {
+        "source_module": module_name,
+        "ml_metrics": metrics,
+        "total_functions": len(specs),
+        "total_generated_tests": sum(r["generated_tests"] for r in report_rows),
+        "functions": report_rows,
+    }
+    Path("/kaggle/working/reports/generation_report.json").write_text(
+        json.dumps(report_payload, indent=2), encoding="utf-8"
+    )
+
+    md_lines = [
+        f"# AI Test Case Generation Report — `{module_name}`",
+        f"- **CV F1 Macro:** {metrics['cv_f1_macro_mean']} ± {metrics['cv_f1_macro_std']}",
+        f"- **Total Generated Tests:** {report_payload['total_generated_tests']}",
+        "",
+        "| Function | Risk Tier | Branches | Raises | Tests |",
+        "|---|---:|---:|---|---:|",
+    ]
+    for r in report_rows:
+        md_lines.append(
+            f"| `{r['function']}` | {r['risk_tier']} | {r['branches']} | {', '.join(r['raises']) or 'None'} | {r['generated_tests']} |"
+        )
+    Path("/kaggle/working/reports/generation_report.md").write_text("\n".join(md_lines), encoding="utf-8")
+    print(f"Wrote {out_test} and reports.")
+
+if __name__ == "__main__":
+    build_project()

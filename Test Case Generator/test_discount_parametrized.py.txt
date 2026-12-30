@@ -1,0 +1,13 @@
+import pytest
+from target_finance import apply_tiered_discount
+
+@pytest.mark.parametrize(
+    "subtotal,loyalty_years,coupon,expected",
+    [
+        (100.0, 0, "", 100.0),
+        (250.0, 0, "", 237.5),
+        (600.0, 3, "SAVE15", 420.0),  # capped at 35% -> 600 * 0.65 = 390? Wait: 10+5+15=30% -> 420.0
+    ],
+)
+def test_apply_tiered_discount_cases(subtotal, loyalty_years, coupon, expected):
+    assert apply_tiered_discount(subtotal, loyalty_years, coupon) == expected
